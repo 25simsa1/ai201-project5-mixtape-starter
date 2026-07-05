@@ -73,4 +73,14 @@ Reproduction tooling. Bugs #1, #3, and #5 already had failing (or latent) covera
 
 ## Root cause analyses
 
+### Issue #1 — My listening streak keeps resetting
+
+**How I reproduced it.** The provided test `tests/test_streaks.py::test_streak_increments_on_sunday` sets a listen on Saturday 2024-06-15 then Sunday 2024-06-16 and asserts the streak becomes 2. Running `pytest tests/test_streaks.py` showed it failing with `assert 1 == 2`, so a Saturday-to-Sunday consecutive listen was resetting the streak to 1 instead of incrementing. That is the exact "streak keeps resetting" symptom.
+
+**How I found the root cause.** The affected file was named in the README, so I opened `services/streak_service.py` and read `update_listening_streak`. The increment branch was `elif days_since_last == 1 and today.weekday() != 6:`. The `!= 6` jumped out because nothing in the docstring mentions weeks or weekends, yet 6 is exactly Sunday under `datetime.weekday()`. That was the moment I was confident, the condition silently excludes one specific weekday for no documented reason.
+
+**The root cause.** Python's `datetime.weekday()` returns 6 for Sunday (Monday is 0). The increment branch required `days_since_last == 1 and today.weekday() != 6`. So on any Sunday, a normal consecutive-day listen failed the `elif` and fell through to the `else`, which resets the streak to 1. A user listening every day would lose their streak every Sunday night. There was no legitimate reason to treat Sunday differently; the streak rule is simply "increment on consecutive calendar days."
+
+**My fix and side-effect check.** I removed the `and today.weekday() != 6` clause, leaving `elif days_since_last == 1:`. To confirm I did not break the boundary in the other direction, I checked that `test_streak_resets_after_skipped_day` (Monday then Wednesday, a real gap) still resets to 1, and `test_streak_does_not_double_count_same_day` still holds at 1. All 5 streak tests pass. The same-day and skipped-day branches are untouched, so only the incorrectly excluded Sunday case changed.
+
 <!-- RCA-ANCHOR -->
