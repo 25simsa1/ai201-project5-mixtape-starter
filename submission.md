@@ -83,4 +83,14 @@ Reproduction tooling. Bugs #1, #3, and #5 already had failing (or latent) covera
 
 **My fix and side-effect check.** I removed the `and today.weekday() != 6` clause, leaving `elif days_since_last == 1:`. To confirm I did not break the boundary in the other direction, I checked that `test_streak_resets_after_skipped_day` (Monday then Wednesday, a real gap) still resets to 1, and `test_streak_does_not_double_count_same_day` still holds at 1. All 5 streak tests pass. The same-day and skipped-day branches are untouched, so only the incorrectly excluded Sunday case changed.
 
+### Issue #5 — The last song in a playlist never shows up
+
+**How I reproduced it.** The provided test `tests/test_playlists.py::test_playlist_returns_all_songs` seeds a 5-song playlist and asserts `len(get_playlist_songs(...)) == 5`. It failed at `assert 4 == 5`, and `test_playlist_returns_songs_in_order` failed because the returned title list stopped at "Track 4". So the playlist consistently returned one fewer song than it held, and the missing one was always the last by position.
+
+**How I found the root cause.** I opened `services/playlist_service.py` and read `get_playlist_songs`. The query itself was correct, it joins `playlist_entries`, filters by playlist, and orders by `position` ascending. The defect was on the return line: `return [song.to_dict() for song in songs[:-1]]`. The `[:-1]` slice drops the final element of an already-correct ordered list. The docstring even says "This function returns all songs in the playlist," which directly contradicts the slice.
+
+**The root cause.** `songs[:-1]` returns every element except the last. Because the query orders by ascending position, the dropped element is always the highest-position (last) song. So a full and correctly ordered result set was truncated by one at the very end before being returned.
+
+**My fix and side-effect check.** I changed the return to `return [song.to_dict() for song in songs]`, removing the slice. I verified the order test now returns all five titles in position order, and that `test_empty_playlist_returns_empty_list` still passes, an empty list sliced or not is still empty, but I confirmed the empty case explicitly since `[:-1]` on an empty list is harmless and I wanted to be sure removing it did not change that boundary. All 3 playlist tests pass.
+
 <!-- RCA-ANCHOR -->
