@@ -105,4 +105,14 @@ Reproduction tooling. Bugs #1, #3, and #5 already had failing (or latent) covera
 
 While writing these tests I found a separate, pre-existing defect unrelated to the five issues: `add_to_playlist` adds songs via `playlist.songs.append(...)`, which cannot populate the NOT NULL `position` and `added_by` columns on the `playlist_entries` join table, so a live add raises `IntegrityError`. It is out of scope for this bug hunt so I left it untouched, but I am noting it here since I discovered it.
 
+### Issue #2 — Friends Listening Now shows people from yesterday
+
+**How I reproduced it.** Against the seeded database, `get_friends_listening_now(nova)` at first looked fine because all three of nova's friends had listens in the last 20 minutes, and the per-friend de-duplication hides each friend's older events behind their most recent one. To expose the window itself I created a friend whose single listen was 20 hours ago and nothing since. That friend appeared in the "listening now" feed, which is wrong, 20 hours ago is yesterday, not now.
+
+**How I found the root cause.** I opened `services/feed_service.py` and read `get_friends_listening_now` top to bottom. The query, ordering, and per-friend de-duplication were all correct. The only suspicious value was the module constant `RECENT_THRESHOLD = timedelta(hours=24)`, used to compute `cutoff = now - RECENT_THRESHOLD`. A feed literally called "listening now" filtering on a full 24-hour window is the mismatch. The seed file confirmed the intent: it labels one group of events "within the past 30 minutes, should appear in listening now" and another "older events, should NOT appear in listening now after fix."
+
+**The root cause.** The recency window was `timedelta(hours=24)`, so any friend who listened at any point in the previous day passed the `listened_at >= cutoff` filter and was reported as currently listening. The filter logic was correct; the threshold magnitude was wrong for a "now" feed. The reason it did not always show for the seeded primary user is that per-friend de-duplication masks a friend's stale events whenever that same friend also has a fresh one, so the bug only surfaces for a friend whose most recent listen is itself stale.
+
+**My fix and side-effect check.** I changed `RECENT_THRESHOLD` to `timedelta(minutes=30)`, matching the seed's stated definition of recent. I verified both sides of the boundary with a new test file `tests/test_feed.py`: a friend who listened 10 minutes ago still appears, and a friend who listened 20 hours ago is excluded. I also confirmed `get_activity_feed` is unaffected, it does not use `RECENT_THRESHOLD` at all (it returns the most recent N events regardless of age), so narrowing the constant only touches the listening-now feed as intended.
+
 <!-- RCA-ANCHOR -->
