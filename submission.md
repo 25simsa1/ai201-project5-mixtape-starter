@@ -93,4 +93,16 @@ Reproduction tooling. Bugs #1, #3, and #5 already had failing (or latent) covera
 
 **My fix and side-effect check.** I changed the return to `return [song.to_dict() for song in songs]`, removing the slice. I verified the order test now returns all five titles in position order, and that `test_empty_playlist_returns_empty_list` still passes, an empty list sliced or not is still empty, but I confirmed the empty case explicitly since `[:-1]` on an empty list is harmless and I wanted to be sure removing it did not change that boundary. All 3 playlist tests pass.
 
+### Issue #4 — I got notified when a friend added my song to a playlist but not when they rated it
+
+**How I reproduced it.** Working directly against the seeded database, I picked a sharer (simone) and had another user (darius) rate one of simone's songs through `rate_song`. I counted simone's notifications with `get_notifications` before and after. Before was 0 and after was still 0, so rating produced no notification. For contrast, the seed already contains a working `song_added_to_playlist` notification, which is exactly the asymmetry the issue reports.
+
+**How I found the root cause.** The hint said the cause was architectural, not a typo, so I compared the two interaction handlers in `services/notification_service.py` line by line. `add_to_playlist` ends with a clear block: if `song.shared_by != added_by_user_id`, call `create_notification(...)`. I then read `rate_song` in full. It validates the score, upserts the `Rating`, commits, and returns. There is no `create_notification` call anywhere in it. That absence, right next to a function that does it correctly, was the confirmation.
+
+**The root cause.** `rate_song` never notified anyone. The notification step that exists in the sibling action `add_to_playlist` was simply never implemented in the rating path. It was a missing step, not a wrong comparison, which is why no amount of tweaking existing lines would have surfaced it.
+
+**My fix and side-effect check.** After the rating is committed, I added the same guarded notification block used by `add_to_playlist`: if `song.shared_by != user_id`, call `create_notification` with type `song_rated` and a body naming the rater, the song, and the score. I guarded on the sharer so you never get notified for rating your own song. I confirmed the score-validation and upsert behavior is unchanged (an out-of-range score still raises before any notification, and re-rating still updates the single `Rating` row). I added `tests/test_notifications.py` with three regression tests: a friend rating your song notifies you, rating your own song does not, and re-rating still notifies with the updated score. All three pass.
+
+While writing these tests I found a separate, pre-existing defect unrelated to the five issues: `add_to_playlist` adds songs via `playlist.songs.append(...)`, which cannot populate the NOT NULL `position` and `added_by` columns on the `playlist_entries` join table, so a live add raises `IntegrityError`. It is out of scope for this bug hunt so I left it untouched, but I am noting it here since I discovered it.
+
 <!-- RCA-ANCHOR -->
